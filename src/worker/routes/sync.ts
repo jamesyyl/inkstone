@@ -3,6 +3,7 @@ import { LIMITS } from '@shared/constants'
 import type { SyncDeletion, SyncResponse } from '@shared/types'
 import type { AppBindings } from '../env'
 import { NOTE_COLUMNS, toFolder, toNoteSummary, toTag, type FolderRow, type NoteRow, type TagRow } from '../db/rows'
+import { activeTagSummarySql, listActiveTagSummaries } from '../db/tag-summary'
 import { ApiError } from '../lib/errors'
 import { clampInt } from '../lib/request'
 import { requireAuth } from '../middleware/auth'
@@ -14,11 +15,6 @@ export const CHANGE_BOUNDS_SQL = `SELECT
   (SELECT seq FROM changes WHERE user_id = ?1 ORDER BY seq DESC LIMIT 1) AS hi`
 
 const FOLDER_SELECT = `f.id, f.parent_id, f.name, f.icon, f.color, f.position, f.created_at, f.updated_at`
-
-const TAG_SELECT = `t.id, t.name, t.color, t.created_at,
-  (SELECT COUNT(*) FROM note_tags nt JOIN notes n ON n.id = nt.note_id
-    WHERE nt.tag_id = t.id AND n.user_id = t.user_id
-      AND n.deleted_at IS NULL AND n.is_archived = 0) AS note_count`
 
 
 syncRoutes.get('/', requireAuth, async (c) => {
@@ -138,18 +134,10 @@ syncRoutes.get('/', requireAuth, async (c) => {
       )
 
   const tags = facetsFull
-    ? (
-        await c.env.DB.prepare(
-          `SELECT ${TAG_SELECT} FROM tags t
-           WHERE t.user_id = ?1 ORDER BY t.name COLLATE NOCASE`,
-        )
-          .bind(userId)
-          .all<TagRow>()
-      ).results
+    ? await listActiveTagSummaries(c.env.DB, userId)
     : await loadInChunks(tagIds, (ids) =>
         c.env.DB.prepare(
-          `SELECT ${TAG_SELECT} FROM tags t
-           WHERE t.user_id = ?1 AND t.id IN (${placeholders(ids.length, 2)})`,
+          activeTagSummarySql(ids.length),
         )
           .bind(userId, ...ids)
           .all<TagRow>(),
@@ -227,14 +215,8 @@ async function fullSnapshot(
           .all<FolderRow>()
       : Promise.resolve({ results: [] as FolderRow[] }),
     !after
-      ? db
-          .prepare(
-            `SELECT ${TAG_SELECT} FROM tags t
-             WHERE t.user_id = ?1 ORDER BY t.name COLLATE NOCASE`,
-          )
-          .bind(userId)
-          .all<TagRow>()
-      : Promise.resolve({ results: [] as TagRow[] }),
+      ? listActiveTagSummaries(db, userId)
+      : Promise.resolve([] as TagRow[]),
   ])
   const pageNotes = notes.results.slice(0, LIMITS.syncBatchSize)
   const hasMore = notes.results.length > LIMITS.syncBatchSize
@@ -250,7 +232,7 @@ async function fullSnapshot(
     siteChanged: true,
     notes: pageNotes.map(toNoteSummary),
     folders: folders.results.map(toFolder),
-    tags: tags.results.map(toTag),
+    tags: tags.map(toTag),
     deletions: [],
     serverTime: Date.now(),
   }
