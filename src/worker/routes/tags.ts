@@ -6,6 +6,7 @@ import { utf8ByteLength } from '@shared/text-utils'
 import type { AppBindings } from '../env'
 import { toTag, type TagRow } from '../db/rows'
 import { buildNoteDerivedStatements } from '../db/writes'
+import { activeTagSummarySql, listActiveTagSummaries } from '../db/tag-summary'
 import { sha256Hex } from '../lib/encoding'
 import { ApiError } from '../lib/errors'
 import { isValidId, newId } from '../lib/id'
@@ -17,18 +18,8 @@ export const tagsRoutes = new Hono<AppBindings>()
 
 tagsRoutes.use('*', requireAuth)
 
-const TAG_SELECT = `t.id, t.name, t.color, t.created_at,
-  (SELECT COUNT(*) FROM note_tags nt JOIN notes n ON n.id = nt.note_id
-    WHERE nt.tag_id = t.id AND n.user_id = t.user_id
-      AND n.deleted_at IS NULL AND n.is_archived = 0) AS note_count`
-
 tagsRoutes.get('/', async (c) => {
-  const { results } = await c.env.DB.prepare(
-    `SELECT ${TAG_SELECT} FROM tags t
-     WHERE t.user_id = ?1 ORDER BY t.name COLLATE NOCASE ASC`,
-  )
-    .bind(c.get('userId'))
-    .all<TagRow>()
+  const results = await listActiveTagSummaries(c.env.DB, c.get('userId'))
   return c.json({ tags: results.map(toTag) })
 })
 
@@ -225,8 +216,7 @@ tagsRoutes.patch('/:id', async (c) => {
     await broadcastCursor(c)
   }
   const row = await c.env.DB.prepare(
-    `SELECT ${TAG_SELECT} FROM tags t
-     WHERE t.id = ?2 AND t.user_id = ?1`,
+    activeTagSummarySql(1),
   )
     .bind(userId, id)
     .first<TagRow>()
@@ -280,8 +270,7 @@ async function loadTag(
   id: string,
 ): Promise<ReturnType<typeof toTag> | null> {
   const row = await db.prepare(
-    `SELECT ${TAG_SELECT} FROM tags t
-     WHERE t.id = ?2 AND t.user_id = ?1`,
+    activeTagSummarySql(1),
   ).bind(userId, id).first<TagRow>()
   return row ? toTag(row) : null
 }

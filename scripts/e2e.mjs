@@ -282,6 +282,46 @@ if (noteId) {
   check('restore note', restored.status === 200 && restored.data?.deletedAt === null)
 }
 
+console.log('[tag counts across full and incremental sync]')
+{
+  const name = 'tag-count-regression'
+  const manual = await owner.req('POST', '/api/tags', { name })
+  const tagId = manual.data?.id
+  check('manual empty tag returns zero', manual.status === 201 && manual.data?.count === 0)
+  const initial = await owner.req('GET', '/api/sync?since=0')
+  let cursor = initial.data?.cursor ?? 0
+  const expected = (response, count) =>
+    response.status === 200 && response.data?.tags?.find((tag) => tag.id === tagId)?.count === count
+  check('full sync retains empty tags', expected(initial, 0))
+  async function checkDelta(label, count, facetsFull = true) {
+    const delta = await owner.req('GET', `/api/sync?since=${cursor}`)
+    const list = await owner.req('GET', '/api/tags')
+    check(label, expected(delta, count) && expected(list, count) && delta.data?.facetsFull === facetsFull)
+    cursor = delta.data?.cursor ?? cursor
+  }
+  const created = await owner.req('POST', '/api/notes', { content: '# Count regression\n#tag-count-regression' })
+  const id = created.data?.id
+  check('tag count fixture created', created.status === 201 && Boolean(id))
+  if (id && tagId) {
+    await checkDelta('new note increments count in both APIs', 1)
+    const color = await owner.req('PATCH', `/api/tags/${tagId}`, { color: '#aabbcc' })
+    check('single-tag response retains count', color.status === 200 && color.data?.count === 1)
+    await checkDelta('tag-only sync keeps count without full facets', 1, false)
+    const archived = await owner.req('PATCH', `/api/notes/${id}`, { rev: created.data.rev, isArchived: true })
+    check('archive fixture', archived.status === 200)
+    await checkDelta('archive removes note from count', 0)
+    const unarchived = await owner.req('PATCH', `/api/notes/${id}`, { rev: archived.data?.rev, isArchived: false })
+    check('unarchive fixture', unarchived.status === 200)
+    await checkDelta('unarchive restores count', 1)
+    const trashed = await owner.req('DELETE', `/api/notes/${id}`)
+    check('trash fixture', trashed.status === 200)
+    await checkDelta('trash removes note from count', 0)
+    const restored = await owner.req('POST', `/api/notes/${id}/restore`)
+    check('restore fixture', restored.status === 200)
+    await checkDelta('restore returns count', 1)
+  }
+}
+
 console.log('[permanent delete cursor]')
 {
   const created = await owner.req('POST', '/api/notes', { content: '# deletion cursor probe' })
